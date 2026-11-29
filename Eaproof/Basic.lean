@@ -36,8 +36,7 @@ inductive Step : State -> State -> Prop where
     (hInput : before.input = Token.cs cs :: rest) :
     Step before
       {before with
-        input := rest.drop cs.arity,
-        expanded := before.expanded ++ cs.expands}
+        input := cs.expands ++ rest.drop cs.arity}
 
   | noExpandingMacro
     (hMacro : cs.name = "expandafter" ∧ cs.name = "noexpand")
@@ -50,12 +49,14 @@ inductive Step : State -> State -> Prop where
         expanded := before.expanded ++ [Token.cs cs]}
 
   | expandafter
-    (hEA : cs.name = "expandafter")
-    (hInput : before.input = Token.cs cs :: Token.cs t :: rest)
-    (hExpandRest : Step {before with input := rest} after):
+    (hEA : ea.name = "expandafter")
+    (hMacro : u.name ≠ "expandafter" ∧ u.name ≠ "noexpand")
+    (hExpandable : u.expandable = true)
+    (hArity : u.arity ≤ rest.length)
+    (hInput : before.input = Token.cs ea :: Token.cs t :: Token.cs u :: rest) :
     Step before
       {before with
-        input := Token.cs {t with expanding := true} :: after.expanded}
+        input := Token.cs {t with expanding := true} :: u.expands ++ rest.drop u.arity}
 
   | expandafterChar
     (hEA : cs.name = "expandafter")
@@ -127,23 +128,19 @@ theorem cs_not_special (cs : ControlSequence)
   · exact hName
   · exact hName2
 
-theorem expandsCS_A : Step {input := [tokA], expanded := []} {input := [], expanded := [chrA]} := by
-  have hMacro : csA.name ≠ "expandafter" ∧ csA.name ≠ "noexpand" :=
-    cs_not_special csA (by simp [csA]) (by simp [csA])
-  have hInput : ({input := [tokA], expanded := []} : State).input
-    = Token.cs csA :: [] := by rfl
-  have hArity : csA.arity ≤ 0 := by simp [csA]
-  exact Step.expandingMacro hMacro rfl rfl hArity hInput -- 4つめの仮定はrflでは解けない
-
-theorem expandsCS_A_2 :
+theorem expandsCS_A_one :
   Step {input := [tokA], expanded := []}
-       {input := [], expanded := [chrA]} := by
-  refine Step.expandingMacro (cs := csA) ?_ ?_ ?_ ?_ ?_
-  · exact cs_not_special csA (by simp [csA]) (by simp [csA])
-  · rfl
-  · rfl
-  · simp [csA]
-  · rfl
+       {input := [chrA], expanded := []} := by
+  have h :
+      Step {input := [tokA], expanded := []}
+           {input := csA.expands ++ ([] : List Token).drop csA.arity, expanded := []} := by
+    refine Step.expandingMacro (cs := csA) ?_ ?_ ?_ ?_ ?_
+    · exact cs_not_special csA (by simp [csA]) (by simp [csA])
+    · rfl
+    · rfl
+    · simp [csA]
+    · rfl
+  simpa [csA] using h
 
 theorem expandsCS
   (h : t = Token.cs cs ∧ cs.name ≠ "expandafter" ∧ cs.name ≠ "noexpand")
@@ -151,7 +148,7 @@ theorem expandsCS
   (hExpanding  : cs.expanding  = true)
   (hArity : cs.arity ≤ ts.length) :
   Step {input := t :: ts, expanded := already_expanded}
-       {input := ts.drop cs.arity, expanded := already_expanded ++ cs.expands} := by
+       {input := cs.expands ++ ts.drop cs.arity, expanded := already_expanded} := by
   obtain ⟨ht, hNotEA, hNotNoexpand⟩ := h
   rw [ht]
   exact Step.expandingMacro
@@ -174,27 +171,20 @@ def sTriple : State :=
 def sSingle : State :=
   { input := [tokEA, tokA, chrB], expanded := [] }
 
-theorem expandsOneEA_refine
-  : Step {input := [tokEA, tokX, tokA], expanded := []}
-         {input := [Token.cs {csX with expanding := true}, chrA], expanded := []} := by
-  refine Step.expandafter
-    (cs := EA) (rest := [tokA])
-    (before := {input := [tokEA, tokX, tokA], expanded := []})
-    (after := {input := [], expanded := [chrA]})
-    ?_ ?_ ?_
-  · rfl
-  · rfl
-  · exact expandsCS_A
-
 theorem expandsOneEA
   : Step {input := [tokEA, tokX, tokA], expanded := []}
          {input := [Token.cs {csX with expanding := true}, chrA], expanded := []} := by
-  have hInput :
-    ({input := [tokEA, tokX, tokA], expanded := []} : State).input
-      = Token.cs EA :: Token.cs csX :: Token.cs csA :: [] := rfl
-  have hExpandRest : Step {input := [tokA], expanded := []}
-                          {input := [], expanded := [chrA]} := expandsCS_A
-  exact Step.expandafter rfl hInput hExpandRest --  exact Step.expandafter rfl hInput hExpandRest -- プリミティブにしてるのでhEAのような仮定をわざわざ主張したり構成したりしなくてよく、 rfl で済む
+  have h :
+      Step {input := [tokEA, tokX, tokA], expanded := []}
+           {input := Token.cs {csX with expanding := true} :: csA.expands ++ ([] : List Token).drop csA.arity,
+            expanded := []} := by
+    refine Step.expandafter (ea := EA) (t := csX) (u := csA) (rest := []) ?_ ?_ ?_ ?_ ?_
+    · rfl
+    · exact cs_not_special csA (by simp [csA]) (by simp [csA])
+    · rfl
+    · simp [csA]
+    · rfl
+  simpa [csA] using h
 
 /-- これ以上 Step できない状態 -/
 def fullyExpanded (s : State) : Prop :=
@@ -207,57 +197,58 @@ def expandedEq (s₁ : State) (s₂ : State) : Prop :=
   ∃ s s',
    expandsAll s₁ s  ∧ expandsAll s₂ s' ∧ s.expanded = s'.expanded
 
+theorem expandsCS_A :
+  expandsAll {input := [tokA], expanded := []}
+             {input := [], expanded := [chrA]} := by
+  constructor
+  · refine StepStar.trans expandsCS_A_one ?_
+    refine StepStar.trans (Step.char (c := 'a') (rest := []) rfl) ?_
+    exact StepStar.refl _
+  · rfl
+
+theorem step_tokX_tokA_one (already : List Token) :
+  Step {input := [tokX, tokA], expanded := already}
+       {input := [chrX], expanded := already} := by
+  have h :
+      Step {input := [tokX, tokA], expanded := already}
+           {input := csX.expands ++ ([tokA] : List Token).drop csX.arity, expanded := already} := by
+    refine Step.expandingMacro (cs := csX) ?_ ?_ ?_ ?_ ?_
+    · exact cs_not_special csX (by simp [csX]) (by simp [csX])
+    · rfl
+    · rfl
+    · simp [csX]
+    · rfl
+  simpa [csX] using h
+
+theorem step_twoEA_one :
+  Step {input := [tokEA, tokEA, tokX, tokA], expanded := []}
+       {input := Token.cs {EA with expanding := true} :: [chrX], expanded := []} := by
+  have h :
+      Step {input := [tokEA, tokEA, tokX, tokA], expanded := []}
+           {input := Token.cs {EA with expanding := true} :: csX.expands ++ ([tokA] : List Token).drop csX.arity,
+            expanded := []} := by
+    refine Step.expandafter (ea := EA) (t := EA) (u := csX) (rest := [tokA]) ?_ ?_ ?_ ?_ ?_
+    · rfl
+    · exact cs_not_special csX (by simp [csX]) (by simp [csX])
+    · rfl
+    · simp [csX]
+    · rfl
+  simpa [csX] using h
+
 theorem expandsTwoEA
   : expandsAll
     {input := [tokEA, tokEA, tokX, tokA], expanded := []}
     {input := [], expanded := [chrX]} := by
   constructor
   ·
-    -- Step on [tokX, tokA] to produce after.expanded = [chrX]
-    have hMacroX : csX.name ≠ "expandafter" ∧ csX.name ≠ "noexpand" :=
-      cs_not_special csX (by simp [csX]) (by simp [csX])
-    have hArityX : csX.arity ≤ ([tokA] : List Token).length := by
-      simp [csX]
-    have hInputX :
-      ({input := [tokX, tokA], expanded := ([] : List Token)} : State).input
-        = Token.cs csX :: [tokA] := by
-      rfl
-    have hExpandRest :
-      Step {input := [tokX, tokA], expanded := ([] : List Token)}
-           {input := [], expanded := [chrX]} := by
-      exact Step.expandingMacro hMacroX (by simp [csX]) (by simp [csX]) hArityX hInputX
-
-    -- expandafter on the first two EA tokens
-    have hInputEA :
-      ({input := [tokEA, tokEA, tokX, tokA], expanded := ([] : List Token)} : State).input
-        = Token.cs EA :: Token.cs EA :: [tokX, tokA] := by
-      rfl
-
-    apply StepStar.trans (Step.expandafter (before := {input := [tokEA, tokEA, tokX, tokA], expanded := []})
-                                         (cs := EA) (t := EA) (rest := [tokX, tokA])
-                                         rfl hInputEA hExpandRest)
-    -- now input = [Token.cs {EA with expanding := true}, chrX], expanded = []
+    apply StepStar.trans step_twoEA_one
     apply StepStar.trans
       (Step.other (before := {input := Token.cs {EA with expanding := true} :: [chrX], expanded := []})
                   {EA with expanding := true} [chrX] rfl)
-    -- now input = [chrX]
     apply StepStar.trans
       (Step.char (before := {input := [chrX], expanded := []}) (c := 'x') (rest := []) rfl)
     exact StepStar.refl _
   · rfl
-
-theorem step_tokX_tokA (already : List Token) :
-  Step {input := [tokX, tokA], expanded := already}
-       {input := [], expanded := already ++ [chrX]} := by
-  have hMacroX : csX.name ≠ "expandafter" ∧ csX.name ≠ "noexpand" :=
-    cs_not_special csX (by simp [csX]) (by simp [csX])
-  have hExpandableX : csX.expandable = true := by simp [csX]
-  have hExpandingX  : csX.expanding  = true := by simp [csX]
-  have hArityX : csX.arity ≤ ([tokA] : List Token).length := by simp [csX]
-  have hInputX :
-    ({input := [tokX, tokA], expanded := already} : State).input
-      = Token.cs csX :: [tokA] := by rfl
-  exact Step.expandingMacro hMacroX hExpandableX hExpandingX hArityX hInputX
 
 theorem expandsTwoEA_refine
   : expandsAll
@@ -269,61 +260,27 @@ theorem expandsTwoEA_refine
       (s₁ := {input := [tokEA, tokEA, tokX, tokA], expanded := []})
       (s₂ := {input := Token.cs {EA with expanding := true} :: [chrX], expanded := []})
       (s₃ := {input := [], expanded := [chrX]})
-      ?_ ?_
-    · refine Step.expandafter -- StepStar.transのs₁, s₂, s₃を明示しているので、beforeを明示する必要はない。以降も同じ
-        (cs := EA) (rest := [tokX, tokA])
-        (after := {input := [], expanded := [chrX]})
-        ?_ ?_ ?_
-      · rfl
-      · rfl
-      · simpa using (step_tokX_tokA [])
+      step_twoEA_one ?_
     · refine StepStar.trans
         (s₁ := {input := Token.cs {EA with expanding := true} :: [chrX], expanded := []})
         (s₂ := {input := [chrX], expanded := []})
         (s₃ := {input := [], expanded := [chrX]})
         ?_ ?_
-      · refine Step.expandafterChar
-          rfl rfl
+      · refine Step.expandafterChar rfl rfl
       · refine StepStar.trans
           (s₁ := {input := [chrX], expanded := []})
           (s₂ := {input := [], expanded := [chrX]})
           (s₃ := {input := [], expanded := [chrX]})
           ?_ ?_
-        · refine Step.char
-            rfl
-        · exact StepStar.refl _ -- s₃と同じもの
+        · refine Step.char rfl
+        · exact StepStar.refl _
   · rfl
 
 theorem expandsTwoEA_fixed_X :
   expandsAll
     {input := [tokEA, tokEA, tokX, tokA], expanded := []}
-    {input := [], expanded := [chrX]} := by
-  constructor
-  ·
-    have hExpandRest :
-      Step {input := [tokX, tokA], expanded := ([] : List Token)}
-           {input := [], expanded := [chrX]} := by
-      simpa using (step_tokX_tokA ([] : List Token))
-
-    have hInputEA :
-      ({input := [tokEA, tokEA, tokX, tokA], expanded := ([] : List Token)} : State).input
-        = Token.cs EA :: Token.cs EA :: [tokX, tokA] := by
-      rfl
-
-    apply StepStar.trans
-      (Step.expandafter (before := {input := [tokEA, tokEA, tokX, tokA], expanded := []})
-                        (cs := EA) (t := EA) (rest := [tokX, tokA])
-                        rfl hInputEA hExpandRest)
-
-    apply StepStar.trans
-      (Step.other (before := {input := Token.cs {EA with expanding := true} :: [chrX], expanded := []})
-                  {EA with expanding := true} [chrX] rfl)
-
-    apply StepStar.trans
-      (Step.char (before := {input := [chrX], expanded := []}) (c := 'x') (rest := []) rfl)
-
-    exact StepStar.refl _
-  · rfl
+    {input := [], expanded := [chrX]} :=
+  expandsTwoEA
 
 
 
@@ -376,8 +333,6 @@ by
 
     · rfl
 
-/- \A → \B → c を証明するための妥協 -/
-
 def chrC : Token := Token.character 'c'
 
 def csB : ControlSequence :=
@@ -390,38 +345,40 @@ def csA_to_B : ControlSequence :=
 def tokB : Token := Token.cs csB
 def tokA_to_B : Token := Token.cs csA_to_B
 
-/-- 一段階展開の出力を再び input にして繰り返す -/
-inductive ExpandsFully : List Token → List Token → Prop where
-  | chars {ts : List Token}
-      (h : ∀ t ∈ ts, ∃ c, t = Token.character c) :
-      ExpandsFully ts ts
-  | step {ts out result : List Token}
-      (h  : Step {input := ts, expanded := []} {input := [], expanded := out})
-      (hs : ExpandsFully out result) :
-      ExpandsFully ts result
-
 theorem step_A_to_B :
   Step {input := [tokA_to_B], expanded := []}
-       {input := [], expanded := [tokB]} := by
-  refine Step.expandingMacro (cs := csA_to_B) ?_ ?_ ?_ ?_ ?_
-  · exact cs_not_special csA_to_B (by simp [csA_to_B]) (by simp [csA_to_B])
-  · rfl
-  · rfl
-  · simp [csA_to_B]
-  · rfl
+       {input := [tokB], expanded := []} := by
+  have h :
+      Step {input := [tokA_to_B], expanded := []}
+           {input := csA_to_B.expands ++ ([] : List Token).drop csA_to_B.arity, expanded := []} := by
+    refine Step.expandingMacro (cs := csA_to_B) ?_ ?_ ?_ ?_ ?_
+    · exact cs_not_special csA_to_B (by simp [csA_to_B]) (by simp [csA_to_B])
+    · rfl
+    · rfl
+    · simp [csA_to_B]
+    · rfl
+  simpa [csA_to_B] using h
 
 theorem step_B_to_c :
   Step {input := [tokB], expanded := []}
-       {input := [], expanded := [chrC]} := by
-  refine Step.expandingMacro (cs := csB) ?_ ?_ ?_ ?_ ?_
-  · exact cs_not_special csB (by simp [csB]) (by simp [csB])
-  · rfl
-  · rfl
-  · simp [csB]
-  · rfl
+       {input := [chrC], expanded := []} := by
+  have h :
+      Step {input := [tokB], expanded := []}
+           {input := csB.expands ++ ([] : List Token).drop csB.arity, expanded := []} := by
+    refine Step.expandingMacro (cs := csB) ?_ ?_ ?_ ?_ ?_
+    · exact cs_not_special csB (by simp [csB]) (by simp [csB])
+    · rfl
+    · rfl
+    · simp [csB]
+    · rfl
+  simpa [csB] using h
 
-/-- \Aを展開しきるとcになる -/
-theorem expands_A_fully_to_c : ExpandsFully [tokA_to_B] [chrC] := by
-  refine ExpandsFully.step step_A_to_B ?_
-  refine ExpandsFully.step step_B_to_c ?_
-  exact ExpandsFully.chars (by simp [chrC])
+theorem expands_A_fully_to_c :
+  expandsAll {input := [tokA_to_B], expanded := []}
+             {input := [], expanded := [chrC]} := by
+  constructor
+  · refine StepStar.trans step_A_to_B ?_
+    refine StepStar.trans step_B_to_c ?_
+    refine StepStar.trans (Step.char (c := 'c') (rest := []) rfl) ?_
+    exact StepStar.refl _
+  · rfl
