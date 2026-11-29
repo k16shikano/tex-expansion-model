@@ -375,3 +375,53 @@ by
       simpa [List.append_assoc] using ih_ts -- ih_tsでゴールの意図は証明できるんだけど、型が合わないのでsimpで合わせる
 
     · rfl
+
+/- \A → \B → c を証明するための妥協 -/
+
+def chrC : Token := Token.character 'c'
+
+def csB : ControlSequence :=
+  { name := "B", expandable := true, expanding := true, arity := 0, expands := [chrC] }
+
+def csA_to_B : ControlSequence :=
+  { name := "A", expandable := true, expanding := true, arity := 0,
+    expands := [Token.cs csB] }
+
+def tokB : Token := Token.cs csB
+def tokA_to_B : Token := Token.cs csA_to_B
+
+/-- 一段階展開の出力を再び input にして繰り返す -/
+inductive ExpandsFully : List Token → List Token → Prop where
+  | chars {ts : List Token}
+      (h : ∀ t ∈ ts, ∃ c, t = Token.character c) :
+      ExpandsFully ts ts
+  | step {ts out result : List Token}
+      (h  : Step {input := ts, expanded := []} {input := [], expanded := out})
+      (hs : ExpandsFully out result) :
+      ExpandsFully ts result
+
+theorem step_A_to_B :
+  Step {input := [tokA_to_B], expanded := []}
+       {input := [], expanded := [tokB]} := by
+  refine Step.expandingMacro (cs := csA_to_B) ?_ ?_ ?_ ?_ ?_
+  · exact cs_not_special csA_to_B (by simp [csA_to_B]) (by simp [csA_to_B])
+  · rfl
+  · rfl
+  · simp [csA_to_B]
+  · rfl
+
+theorem step_B_to_c :
+  Step {input := [tokB], expanded := []}
+       {input := [], expanded := [chrC]} := by
+  refine Step.expandingMacro (cs := csB) ?_ ?_ ?_ ?_ ?_
+  · exact cs_not_special csB (by simp [csB]) (by simp [csB])
+  · rfl
+  · rfl
+  · simp [csB]
+  · rfl
+
+/-- \Aを展開しきるとcになる -/
+theorem expands_A_fully_to_c : ExpandsFully [tokA_to_B] [chrC] := by
+  refine ExpandsFully.step step_A_to_B ?_
+  refine ExpandsFully.step step_B_to_c ?_
+  exact ExpandsFully.chars (by simp [chrC])
